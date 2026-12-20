@@ -1,0 +1,103 @@
+/*
+ * SPDX-FileCopyrightText: TheParasiteProject
+ * SPDX-License-Identifier: GPL-3.0
+ */
+
+package com.graphium.quicktap.gates
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.view.Choreographer
+import android.view.InputEvent
+import android.view.InputEventReceiver
+import android.view.MotionEvent
+import com.android.systemui.shared.system.InputChannelCompat
+import com.android.systemui.shared.system.InputMonitorCompat
+import com.graphium.quicktap.TAG
+
+class ScreenTouch(context: Context, val handler: Handler) : Gate(context, handler, 2) {
+    private val monitorName = "$TAG/ScreenTouch"
+    private val clearBlocking = Runnable { setBlocking(false) }
+    private val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val powerReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                refreshStatus()
+            }
+        }
+    private var inputEventReceiver: InputChannelCompat.InputEventReceiver? = null
+    private var inputMonitor: InputMonitorCompat? = null
+    private val inputEventListener =
+        object : InputChannelCompat.InputEventListener {
+            override fun onInputEvent(ev: InputEvent) {
+                if (ev !is MotionEvent) {
+                    return
+                }
+                val motionEvent: MotionEvent = ev as? MotionEvent ?: return
+                when (motionEvent.actionMasked) {
+                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_MOVE -> {
+                        setBlocking(true)
+                    }
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL,
+                    MotionEvent.ACTION_OUTSIDE -> {
+                        handler.removeCallbacks(clearBlocking)
+                        handler.postDelayed(clearBlocking, duration)
+                    }
+                }
+            }
+        }
+
+    private fun dispose() {
+        inputEventReceiver?.dispose()
+        inputEventReceiver = null
+        inputMonitor?.dispose()
+        inputMonitor = null
+    }
+
+    fun startListeningForTouch() {
+        if (inputEventReceiver != null) return
+        inputMonitor = InputMonitorCompat(monitorName, 0, context)
+        inputEventReceiver =
+            inputMonitor!!.getInputReceiver(
+                Looper.getMainLooper(),
+                Choreographer.getInstance(),
+                inputEventListener,
+            )
+    }
+
+    fun stopListeningForTouch() {
+        setBlocking(false)
+        dispose()
+    }
+
+    fun refreshStatus() {
+        if (pm?.isInteractive == true) {
+            startListeningForTouch()
+        } else {
+            stopListeningForTouch()
+        }
+    }
+
+    override fun onActivate() {
+        val filter: IntentFilter =
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+        context.registerReceiver(powerReceiver, filter)
+        refreshStatus()
+        setBlocking(false)
+    }
+
+    override fun onDeactivate() {
+        stopListeningForTouch()
+        context.unregisterReceiver(powerReceiver)
+    }
+}
